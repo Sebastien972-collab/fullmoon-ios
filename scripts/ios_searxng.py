@@ -8,15 +8,20 @@ from pathlib import Path
 import secrets
 
 
+ENGINES = ("duckduckgo", "brave")
+
+
 def initialize(cache_directory):
     root = Path(cache_directory)
     root.mkdir(parents=True, exist_ok=True)
     os.environ["XDG_CACHE_HOME"] = str(root)
     os.environ["XDG_CONFIG_HOME"] = str(root)
+    # Native app launches can omit PATH. SearXNG reads it even with frozen version metadata.
+    os.environ.setdefault("PATH", os.defpath)
     settings = root / "settings.yml"
     settings.write_text("""use_default_settings:
   engines:
-    keep_only: [duckduckgo, brave]
+    keep_only: %s
 general:
   debug: false
   enable_metrics: false
@@ -31,7 +36,7 @@ search:
 outgoing:
   request_timeout: 5.0
   max_request_timeout: 10.0
-""" % secrets.token_hex(32))
+""" % (json.dumps(ENGINES), secrets.token_hex(32)))
     os.environ["SEARXNG_SETTINGS_PATH"] = str(settings)
     import certifi
     os.environ["SSL_CERT_FILE"] = certifi.where()
@@ -55,4 +60,9 @@ def search(query, cache_directory):
         if len(response.data) > 2 * 1024 * 1024:
             raise RuntimeError("SearXNG response too large")
         payload = response.get_json()
-        return json.dumps({"results": payload["results"]}, ensure_ascii=False)
+        results = payload["results"]
+        if not results:
+            unavailable = {name for name, _ in payload.get("unresponsive_engines", [])}
+            if unavailable.issuperset(ENGINES):
+                raise RuntimeError("Search engines unavailable")
+        return json.dumps({"results": results}, ensure_ascii=False)

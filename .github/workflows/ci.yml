@@ -109,10 +109,14 @@ jobs:
         run: |
           ./scripts/test-response-activity.sh
           ./scripts/test-identity.sh
+      - name: Test macOS model import
+        run: ./scripts/test-mac-model-import.sh
       - name: Install runtime preparation tools
         run: brew install uv
       - name: Prepare the macOS SearXNG runtime
         run: python3 ../NoctisAi/infrastructure/searxng/setup_runtime.py --standalone --destination build/SearXNG
+      - name: Test the iOS search bridge using the host runtime
+        run: build/SearXNG/python/bin/python3 -B tests/test_ios_searxng.py
       - name: Build macOS
         run: >-
           xcodebuild -quiet -project fullmoon.xcodeproj -scheme fullmoon

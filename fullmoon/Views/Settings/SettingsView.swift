@@ -76,6 +76,9 @@ struct SettingsView: View {
                         Button(viewModel.submissionError == nil ? "Charger le modèle" : "Réessayer") {
                             Task { await viewModel.loadModel() }
                         }
+                        #if os(macOS)
+                        MacModelImportButton(viewModel: viewModel)
+                        #endif
                     }
                 } header: {
                     Text("Modèle IA")

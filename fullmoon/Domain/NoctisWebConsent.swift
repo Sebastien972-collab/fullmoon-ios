@@ -6,21 +6,18 @@ import Observation
 /// Each window owns its pending request. Approval applies only to the displayed operation.
 @MainActor @Observable
 final class NoctisWebConsent {
-    enum Kind { case search, links }
-
     struct Request: Identifiable {
         let id = UUID()
-        let kind: Kind
         let text: String
     }
 
     private(set) var pending: Request?
     @ObservationIgnored private var decision: CheckedContinuation<Void, Error>?
 
-    func request(_ kind: Kind, text: String) async throws {
+    private func request(text: String) async throws {
         try Task.checkCancellation()
         guard pending == nil else { throw CancellationError() }
-        let request = Request(kind: kind, text: text)
+        let request = Request(text: text)
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 guard !Task.isCancelled else {
@@ -55,6 +52,6 @@ final class NoctisWebConsent {
             guard let url = match.url, url.scheme?.lowercased() == "https" else { return nil }
             return url.absoluteString
         }
-        if !links.isEmpty { try await request(.links, text: links.joined(separator: "\n")) }
+        if !links.isEmpty { try await request(text: links.joined(separator: "\n")) }
     }
 }
