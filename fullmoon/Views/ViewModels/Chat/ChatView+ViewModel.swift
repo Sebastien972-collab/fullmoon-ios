@@ -36,6 +36,7 @@ extension ChatView {
 
         private static let logger = Logger(subsystem: "com.sebastiendaguin.NoctisAi", category: "Inference")
         @ObservationIgnored private var noctisService: (any AIModelService)?
+        @ObservationIgnored private let generationModelID: String?
         @ObservationIgnored private let defaults: UserDefaults
         @ObservationIgnored private let makeService: @MainActor () throws -> any AIModelService
         @ObservationIgnored private var generationTask: Task<Void, Never>?
@@ -53,21 +54,28 @@ extension ChatView {
         private let identitySession = NoctisIdentitySession()
         var needsNewSession = false
 
-        init(defaults: UserDefaults = .standard, makeService: @escaping @MainActor () throws -> any AIModelService = {
-            #if os(macOS)
-            guard let search = try EmbeddedSearXNGService.bundled() else {
-                throw EmbeddedSearXNGError.runtimeUnavailable
-            }
-            return MLXModelService(webSearchService: search)
-            #elseif os(iOS)
-            return IOSModelService(preference: .mlx, webSearchService: IOSWebSearchService.shared)
-            #else
-            return MLXModelService()
-            #endif
-        }) {
+        let webConsent: NoctisWebConsent
+
+        init(defaults: UserDefaults = .standard, makeService: (@MainActor () throws -> any AIModelService)? = nil) {
+            let consent = NoctisWebConsent()
+            self.webConsent = consent
             self.defaults = defaults
+            generationModelID = makeService == nil ? NoctisConfiguration.modelID : nil
             reasoningEffort = NoctisReasoningPreference.load(from: defaults)
-            self.makeService = makeService
+            self.makeService = makeService ?? {
+                #if os(macOS)
+                guard let search = try EmbeddedSearXNGService.bundled() else {
+                    throw EmbeddedSearXNGError.runtimeUnavailable
+                }
+                return MLXModelService(webSearchService: ConsentedWebSearch(provider: search, consent: consent))
+                #elseif os(iOS)
+                let search = ConsentedWebSearch(provider: IOSWebSearchService.shared, consent: consent)
+                // The MLX session retains app safety instructions and optional profile context on every turn.
+                return MLXModelService(webSearchService: search, modelID: IOSModelConfiguration.mlxModelID)
+                #else
+                return MLXModelService()
+                #endif
+            }
         }
 
         // MARK: - Model Loading
@@ -124,19 +132,16 @@ extension ChatView {
 
         func send(to selectedThread: Thread?, in context: ModelContext, select: (Thread) -> Void) {
             guard isConnected, !isLoading, !isSending, hasMeaningfulPrompt else { return }
+            let submittedAt = ContinuousClock.now
             let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             let thread = selectedThread ?? Thread()
-            let history = thread.sortedMessages.map {
-                let role: AIChatMessage.Role
-                switch $0.role {
-                case .user: role = .user
-                case .assistant: role = .assistant
-                case .system: role = .system
-                }
-                return AIChatMessage(role: role, content: $0.content)
-            }
             let userMessage = Message(role: .user, content: text)
+            let request = GenerationRequest(
+                questionID: userMessage.id, prompt: text,
+                reasoning: NoctisReasoningRequest(selection: reasoningEffort, prompt: text), submittedAt: submittedAt
+            )
             let response = Message(role: .assistant, content: "")
+            response.activityData = request.initialActivity.encoded()
             if selectedThread == nil { context.insert(thread) }
             context.insert(userMessage)
             context.insert(response)
@@ -158,44 +163,36 @@ extension ChatView {
             prompt = ""
             submissionError = nil
 
-            let request = GenerationRequest(
-                prompt: text, history: history,
-                reasoning: NoctisReasoningRequest(selection: reasoningEffort, prompt: text)
-            )
-            startGeneration(
-                request: request,
-                thread: thread,
-                response: response,
-                context: context
-            )
+            startGeneration(request: request, thread: thread, response: response, context: context) {
+                thread.sortedMessages.lazy.filter { $0.id != userMessage.id && $0.id != response.id }.map(\.chatMessage)
+            }
         }
 
         func startGeneration(
             request: GenerationRequest,
             thread: Thread,
             response: Message,
-            context: ModelContext
+            context: ModelContext,
+            history: @escaping @MainActor () -> [AIChatMessage]
         ) {
-            let started = Date()
             let responseID = response.id
-            beginResponse(for: response, at: started, request: request)
+            beginResponse(for: response, request: request)
 
             let threadID = thread.id
             generationTask = Task {
-                let clock = ContinuousClock()
-                defer { finishGeneration(response: response, thread: thread, context: context, started: started) }
+                defer {
+                    finishGeneration(response: response, thread: thread, context: context, started: request.startedAt)
+                }
 
                 do {
                     try Task.checkCancellation()
-                    try context.save()
                     guard let service = noctisService else { return }
-                    if try needsNewSession || identitySession.changed(thread: threadID, in: context) {
-                        try await identitySession.reset(service, history: request.history, in: context)
-                        needsNewSession = false
-                    }
+                    try await webConsent.authorizeLinks(in: request.prompt)
+                    let forceReset = needsNewSession
+                    needsNewSession = false
+                    try await identitySession.prepare(service, for: threadID, in: context,
+                                                      forceReset: forceReset, history: history)
                     try Task.checkCancellation()
-                    identitySession.confirm(thread: threadID)
-                    responseStarted = clock.now
                     try await service.withResponseEvents(
                         prompt: request.prompt, reasoningEffort: request.reasoning.resolved
                     ) { [weak self] stream in
@@ -231,23 +228,27 @@ extension ChatView {
                 throw CancellationError()
             }
             let previousPhase = pendingActivity?.phase
+            let reasoningWasTruncated = pendingActivity?.reasoningTruncated == true
             pendingActivity?.observe(event)
             // Text flushes already update the message; avoid invalidating the activity panel again.
             switch event {
             case .textDelta: activityIsDirty = activityIsDirty || pendingActivity?.phase != previousPhase
+            case .reasoningDelta where reasoningWasTruncated:
+                activityIsDirty = activityIsDirty || pendingActivity?.phase != previousPhase
             default: activityIsDirty = true
             }
-            generationPhase = pendingActivity?.phase == .responding ? .streaming : .thinking
-            if case .textDelta(let chunk) = event { try appendResponse(chunk) }
-            scheduleFlush()
+            let phase: AIPhase = pendingActivity?.phase == .responding ? .streaming : .thinking
+            if generationPhase != phase { generationPhase = phase }
+            if case .textDelta(let chunk) = event { appendResponse(chunk) }
+            if !pendingResponse.isEmpty || activityIsDirty { scheduleFlush() }
         }
-        private func appendResponse(_ chunk: String) throws {
-            guard let message = streamingMessage, !message.isDeleted,
-                  message.modelContext != nil, let thread = message.thread, !thread.isDeleted else {
-                throw CancellationError()
-            }
+        private func appendResponse(_ chunk: String) {
             guard !chunk.isEmpty else { return }
-            if firstText == nil { firstText = ContinuousClock.now }
+            if firstText == nil {
+                let now = ContinuousClock.now
+                firstText = now
+                firstTextDelay = responseStarted.map { Self.seconds($0.duration(to: now)) }
+            }
             characterCount += chunk.count
             pendingResponse += chunk
             if !hasDisplayedResponse {
@@ -281,12 +282,11 @@ extension ChatView {
         private static func seconds(_ duration: Duration) -> Double {
             Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
         }
-
     }
 }
 
 extension ChatView.ViewModel {
-    private func beginResponse(for response: Message, at started: Date, request: GenerationRequest) {
+    private func beginResponse(for response: Message, request: GenerationRequest) {
         isSending = true
         generationPhase = .thinking
         streamingMessage = response
@@ -297,12 +297,12 @@ extension ChatView.ViewModel {
         lastFailedReasoning = request.reasoning
         firstTextDelay = nil
         charactersPerSecond = nil
-        responseStarted = nil
+        responseStarted = request.submittedAt
         firstText = nil
         characterCount = 0
-        pendingActivity = NoctisResponseActivity(startedAt: started, reasoningRequest: request.reasoning)
+        pendingActivity = request.initialActivity
+        pendingActivity?.modelIdentifier = generationModelID
         activityIsDirty = false
-        response.activityData = pendingActivity?.encoded()
     }
 
     func stop() {
@@ -362,7 +362,6 @@ extension ChatView.ViewModel {
         flushPendingResponse()
         if let responseStarted {
             let elapsed = Self.seconds(responseStarted.duration(to: clock.now))
-            firstTextDelay = firstText.map { Self.seconds(responseStarted.duration(to: $0)) }
             if let firstText {
                 let generationSeconds = Self.seconds(firstText.duration(to: clock.now))
                 charactersPerSecond = generationSeconds > 0 ? Double(characterCount) / generationSeconds : nil

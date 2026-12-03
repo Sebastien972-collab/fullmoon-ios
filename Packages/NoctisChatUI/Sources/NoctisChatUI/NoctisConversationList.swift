@@ -4,17 +4,11 @@ import SwiftUI
 @MainActor
 struct NoctisConversationList: View {
     @Binding var search: String
-    let conversations: [NoctisConversationSummary]
+    let conversations: (Bool) -> [NoctisConversationSummary]
     let selectedID: UUID?
     let onSelect: (UUID) -> Void
     let onDelete: (UUID) -> Void
-    let onClose: (() -> Void)?
-
-    private var filteredConversations: [NoctisConversationSummary] {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return conversations }
-        return conversations.filter { $0.searchText.localizedStandardContains(query) }
-    }
+    let onSettings: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -22,14 +16,12 @@ struct NoctisConversationList: View {
                 Text("Noctis")
                     .font(.title2.weight(.semibold))
                 Spacer()
-                if let onClose {
-                    NoctisToolbarButton(
-                        symbol: "xmark",
-                        label: NoctisStrings.text("history.close"),
-                        action: onClose
-                    )
-                    .accessibilityIdentifier("noctis.sidebar.close")
-                }
+                NoctisToolbarButton(
+                    symbol: "gearshape",
+                    label: NoctisStrings.text("settings.open"),
+                    action: onSettings
+                )
+                .accessibilityIdentifier("noctis.settings")
             }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -72,14 +64,17 @@ struct NoctisConversationList: View {
     }
 
     private var history: some View {
-        ScrollView {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let summaries = conversations(!query.isEmpty)
+        let matches = query.isEmpty ? summaries : summaries.filter { $0.searchText.localizedStandardContains(query) }
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: 4) {
-                if filteredConversations.isEmpty {
-                    Text(NoctisStrings.text(conversations.isEmpty ? "history.empty" : "history.noResults"))
+                if matches.isEmpty {
+                    Text(NoctisStrings.text(summaries.isEmpty ? "history.empty" : "history.noResults"))
                         .foregroundStyle(.secondary)
                         .padding(16)
                 }
-                ForEach(filteredConversations) { conversation in
+                ForEach(matches) { conversation in
                     conversationRow(conversation)
                 }
             }

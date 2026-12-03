@@ -11,9 +11,19 @@ import SwiftUI
 
 extension ChatView.ViewModel {
     struct GenerationRequest: Sendable {
+        let questionID: UUID
         let prompt: String
-        let history: [AIChatMessage]
         let reasoning: NoctisReasoningRequest
+        let submittedAt: ContinuousClock.Instant
+        let startedAt = Date()
+
+        var initialActivity: NoctisResponseActivity {
+            var activity = NoctisResponseActivity(startedAt: startedAt, reasoningRequest: reasoning)
+            activity.questionID = questionID
+            activity.appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+            activity.buildNumber = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+            return activity
+        }
     }
 
     // MARK: - In-Place Regeneration & Retrying
@@ -21,28 +31,20 @@ extension ChatView.ViewModel {
     /// Regenerate an assistant message in place within the current conversation
     func regenerate(_ message: Message, in thread: Thread, context: ModelContext, preservingReasoning: Bool = false) {
         guard !isSending, isConnected else { return }
+        let submittedAt = ContinuousClock.now
         let sorted = thread.sortedMessages
         guard let index = sorted.firstIndex(where: { $0.id == message.id }) else { return }
 
         let userMessage: Message
-        let historyMessages: [Message]
+        let historyMessages: ArraySlice<Message>
 
         if message.role == .assistant {
             guard let userIndex = sorted[..<index].lastIndex(where: { $0.role == .user }) else { return }
             userMessage = sorted[userIndex]
-            historyMessages = Array(sorted[..<userIndex])
+            historyMessages = sorted[..<userIndex]
         } else {
             userMessage = message
-            historyMessages = Array(sorted[..<index])
-        }
-
-        let history = historyMessages.map { msg in
-            let role: AIChatMessage.Role = switch msg.role {
-            case .user: .user
-            case .assistant: .assistant
-            case .system: .system
-            }
-            return AIChatMessage(role: role, content: msg.content)
+            historyMessages = sorted[..<index]
         }
 
         let targetResponse: Message
@@ -60,6 +62,9 @@ extension ChatView.ViewModel {
         let reasoning = previousReasoning
             ?? NoctisReasoningRequest(selection: reasoningEffort, prompt: userMessage.content)
         prepareForRegeneration(targetResponse)
+        let request = GenerationRequest(questionID: userMessage.id, prompt: userMessage.content,
+                                        reasoning: reasoning, submittedAt: submittedAt)
+        targetResponse.activityData = request.initialActivity.encoded()
 
         do {
             try context.save()
@@ -70,19 +75,16 @@ extension ChatView.ViewModel {
 
         needsNewSession = true
         submissionError = nil
-        startGeneration(
-            request: GenerationRequest(prompt: userMessage.content, history: history, reasoning: reasoning),
-            thread: thread,
-            response: targetResponse,
-            context: context
-        )
+        startGeneration(request: request, thread: thread, response: targetResponse, context: context) {
+            historyMessages.map(\.chatMessage)
+        }
     }
 
     private func prepareForRegeneration(_ response: Message) {
+        response.positiveFeedback = nil
         response.content = ""
         response.isInterrupted = false
         response.hasError = false
-        response.activityData = nil
         response.generatingTime = nil
         response.timestamp = Date()
     }
@@ -157,5 +159,16 @@ extension ChatView.ViewModel {
         } catch {
             submissionError = error.localizedDescription
         }
+    }
+}
+
+extension Message {
+    var chatMessage: AIChatMessage {
+        let chatRole: AIChatMessage.Role = switch role {
+        case .user: .user
+        case .assistant: .assistant
+        case .system: .system
+        }
+        return AIChatMessage(role: chatRole, content: content)
     }
 }

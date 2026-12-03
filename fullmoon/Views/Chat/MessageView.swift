@@ -10,6 +10,7 @@ import MarkdownUI
 import SwiftUI
 
 struct MessageView: View {
+    @Environment(\.noctisDiagnostics) private var diagnostics
     @Environment(AppManager.self) private var appManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var textScale = 1.0
@@ -24,12 +25,11 @@ struct MessageView: View {
     var onBranch: (() -> Void)? = nil
     var usesChatGPTLayout = false
 
+    @State private var showingReport = false
+    @State private var voteSaveFailed = false
     @State private var copied = false
     @State private var showDeleteConfirmation = false
     @State private var responseVisible = false
-    @State private var markdownContent = MarkdownContent("")
-    @State private var animatedText = AnimatedTextRelay()
-    @State private var animatedTextRun = 0
     @State private var activity: NoctisResponseActivity?
 
     private var isUser: Bool {
@@ -88,7 +88,7 @@ struct MessageView: View {
                             tint: appManager.appTintColor.getColor()
                         )
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: DesignTokens.cornerRadius, style: .continuous))
+                    // Keep glyphs intact at the edges; the background already supplies rounded corners.
                     .contentShape(RoundedRectangle(cornerRadius: DesignTokens.cornerRadius, style: .continuous))
                     .contextMenu {
                         MessageContextMenu(
@@ -101,6 +101,11 @@ struct MessageView: View {
                             onBranch: onBranch,
                             onRequestDelete: onDelete.map { _ in { showDeleteConfirmation = true } }
                         )
+                        if canRate {
+                            Button { showingReport = true } label: {
+                                Label { Text("title", tableName: "Feedback") } icon: { Image(systemName: "flag") }
+                            }
+                        }
                     }
                     .intelligenceGlow(
                         colors: appearance.intelligenceGlowPalette.colors,
@@ -125,16 +130,29 @@ struct MessageView: View {
                         copied: copied,
                         targetSize: actionTargetSize,
                         onCopy: copyContent,
-                        onRegenerate: onRegenerate
+                        onRegenerate: onRegenerate,
+                        onReport: canRate ? { showingReport = true } : nil
                     )
                         .padding(.top, 2)
                         .padding(.leading, appearance.messageStyle == .bubbles ? 4 : 0)
+                }
+                if canRate {
+                    HStack(spacing: 8) {
+                        feedbackButton(positive: true)
+                        feedbackButton(positive: false)
+                    }
                 }
             }
 
             if !isUser && !usesChatGPTLayout {
                 Spacer(minLength: 24)
             }
+        }
+        .sheet(isPresented: $showingReport) {
+            NoctisReportView(message: message, activity: activity)
+        }
+        .alert(Text("vote.error", tableName: "Feedback"), isPresented: $voteSaveFailed) {
+            Button("OK") {}
         }
         .confirmationDialog(
             "message.delete.confirmation.title",
@@ -148,28 +166,8 @@ struct MessageView: View {
         } message: {
             Text("message.delete.confirmation.description")
         }
-        .onChange(of: message.content, initial: true) { _, content in
-            if !isUser {
-                markdownContent = MarkdownContent(content)
-                if isStreaming {
-                    animatedText.update(with: content)
-                }
-            }
-        }
         .onChange(of: message.activityData, initial: true) { _, data in
             activity = NoctisResponseActivity.decode(data)
-        }
-        .onChange(of: isStreaming, initial: true) { _, streaming in
-            if streaming {
-                animatedText.reset()
-                animatedTextRun += 1
-                animatedText.update(with: message.content)
-            } else {
-                animatedText.finish()
-            }
-        }
-        .onDisappear {
-            animatedText.finish()
         }
         .accessibilityElement(children: .contain)
     }
@@ -209,14 +207,14 @@ struct MessageView: View {
             } else if isStreaming && appearance.aiEffectsEnabled
                         && appearance.aiTextRenderingMode == .animatedText
                         && appearance.streamEffect != .none && !reducesAnimations {
-                StreamText(animatedText.stream, style: appearance.streamTextStyle)
-                    .id(animatedTextRun)
+                AnimatedMessageText(text: message.content, style: appearance.streamTextStyle)
                     .font(.system(size: appearance.fontSize * textScale))
                     .textSelection(.enabled)
                     .accessibilityLabel(accessibilityDescription)
             } else {
                 // MarkdownUI preserves unchanged blocks; keep the same renderer when streaming ends.
-                Markdown(markdownContent)
+                MessageMarkdown(source: message.content)
+                    .equatable()
                     .markdownTextStyle {
                         FontSize(appearance.fontSize * textScale)
                     }
@@ -229,7 +227,7 @@ struct MessageView: View {
                         transaction.animation = nil
                         transaction.disablesAnimations = true
                     }
-                    .opacity(responseVisible || reducesAnimations ? 1 : 0)
+                    .opacity(isStreaming || responseVisible || reducesAnimations ? 1 : 0)
                     .animation(reducesAnimations ? nil : .easeOut(duration: 0.18), value: responseVisible)
                     .onAppear { responseVisible = true }
                     .onDisappear { responseVisible = false }
@@ -285,40 +283,82 @@ struct MessageView: View {
     }
 }
 
-private final class AnimatedTextRelay: @unchecked Sendable {
-    private(set) var stream: AsyncStream<String>
-    private var continuation: AsyncStream<String>.Continuation?
-    private var delivered = ""
-
-    init() {
-        let pair = AsyncStream<String>.makeStream()
-        stream = pair.stream
-        continuation = pair.continuation
+private extension MessageView {
+    var canRate: Bool {
+        guard message.role == .assistant, !isStreaming, !message.isInterrupted, !message.hasError,
+              !message.content.isEmpty else { return false }
+        if message.activityData != nil { return activity?.phase == .completed }
+        return true
     }
 
-    func reset() {
-        continuation?.finish()
-        let pair = AsyncStream<String>.makeStream()
-        stream = pair.stream
-        continuation = pair.continuation
-        delivered = ""
-    }
-
-    func update(with content: String) {
-        guard content.hasPrefix(delivered) else {
-            reset()
-            continuation?.yield(content)
-            delivered = content
-            return
+    func feedbackButton(positive: Bool) -> some View {
+        let selected = message.positiveFeedback == positive
+        let symbol = positive ? "hand.thumbsup" : "hand.thumbsdown"
+        return Button {
+            do {
+                try message.toggleFeedback(positive: positive)
+                if !selected { diagnostics?.event(positive ? .positive : .negative) }
+                appManager.playHaptic()
+                if !positive && !selected { showingReport = true }
+            } catch {
+                voteSaveFailed = true
+            }
+        } label: {
+            Image(systemName: selected ? symbol + ".fill" : symbol)
+                .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
-        let suffix = content.dropFirst(delivered.count)
-        guard !suffix.isEmpty else { return }
-        continuation?.yield(String(suffix))
-        delivered = content
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(positive ? "vote.up" : "vote.down", tableName: "Feedback"))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
+}
 
-    func finish() {
-        continuation?.finish()
-        continuation = nil
+private struct MessageMarkdown: View, Equatable {
+    let source: String
+
+    var body: some View {
+        Markdown(source)
+            .markdownImageProvider(.asset)
+            .markdownInlineImageProvider(.asset)
     }
+}
+
+private struct AnimatedMessageText: View {
+    let text: String
+    let style: StreamTextStyle
+    @State private var relay: AnimatedTextRelay?
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            if let relay {
+                StreamText(relay.stream, style: style)
+                    .id(ObjectIdentifier(relay))
+            } else {
+                Text(verbatim: text)
+            }
+        }
+        .onChange(of: text, initial: true) { previous, current in
+            if let relay, current.utf8.starts(with: previous.utf8) {
+                let suffix = current.utf8.dropFirst(previous.utf8.count)
+                if !suffix.isEmpty, let delta = String(bytes: suffix, encoding: .utf8) {
+                    relay.continuation.yield(delta)
+                }
+            } else {
+                relay?.continuation.finish()
+                let next = AnimatedTextRelay()
+                next.continuation.yield(current)
+                relay = next
+            }
+        }
+        .onDisappear {
+            relay?.continuation.finish()
+            relay = nil
+        }
+    }
+}
+
+private final class AnimatedTextRelay {
+    let (stream, continuation) = AsyncStream<String>.makeStream()
 }

@@ -118,13 +118,107 @@ actor TestCloud: NoctisCloudTransport {
     @MainActor static func main() async throws {
         try await identityAndContacts()
         try await contextPipeline()
+        try await webConsent()
         await authentication()
         try await synchronization()
         try activityPersistence()
+        try await feedback()
         try await profileAndRemoteReset()
         try migration(path: CommandLine.arguments[1], includesProfile: true)
         try migration(path: CommandLine.arguments[2], includesProfile: false)
         print("Identity, context, lock, sync, response activity, conflict, deletion, retry and migration tests passed")
+    }
+
+    @MainActor static func feedback() async throws {
+        let store = try NoctisPersistence.makeContainer(inMemory: true)
+        let context = ModelContext(store)
+        let reply = Message(role: .assistant, content: "Synthetic answer")
+        context.insert(reply)
+        try reply.toggleFeedback(positive: true)
+        let reopened = ModelContext(store)
+        let persisted = try reopened.fetch(FetchDescriptor<Message>()).first
+        check(persisted?.positiveFeedback == true, "Vote must survive reopening the context")
+        try reply.toggleFeedback(positive: false)
+        check(reply.positiveFeedback == false)
+        try reply.toggleFeedback(positive: false)
+        check(reply.positiveFeedback == nil)
+
+        var draft = FeedbackDraft()
+        let metadata = FeedbackMetadata(locale: "fr")
+        check(draft.report(metadata: metadata) == nil)
+        draft.reason = .incorrect
+        draft.question = "Private synthetic question"
+        check(draft.report(metadata: metadata)?.userPrompt == nil)
+        draft.setSharing(true, question: "Synthetic question", answer: reply.content)
+        draft.answer = "Edited excerpt"
+        let edited = draft.report(metadata: metadata)!
+        check(edited.userPrompt == draft.question && edited.assistantResponse == "Edited excerpt")
+        draft.setSharing(false, question: nil, answer: "")
+        draft.comment = String(repeating: "x", count: FeedbackDraft.commentLimit + 1)
+        let report = draft.report(metadata: metadata)!
+        check(report.id == edited.id && !report.includesConversationContent)
+        check(report.userPrompt == nil && report.assistantResponse == nil && report.comment?.count == 1000)
+        check(FeedbackReason.allCases.count == 12)
+
+        let submission = FeedbackSubmission()
+        let repository = TestReports()
+        check(submission.state == .idle)
+        submission.begin()
+        await submission.submit(report, using: repository)
+        check(submission.state == .failure)
+        await repository.goOnline()
+        async let first: Void = submission.submit(report, using: repository)
+        async let second: Void = submission.submit(report, using: repository)
+        _ = await (first, second)
+        check(submission.state == .success(report.id, .created))
+        check(await repository.accepted == [report])
+        let cancelled = FeedbackSubmission()
+        cancelled.begin()
+        let task = Task { await cancelled.submit(report, using: repository) }
+        task.cancel()
+        await task.value
+        check(cancelled.state == .editing && draft.report(metadata: metadata) == report)
+
+        var events: [FeedbackEvent] = []
+        var failures = 0
+        let telemetry = NoctisDiagnostics(defaults: testDefaults(), apply: { _, _ in },
+                                          recordFailure: { failures += 1 }, record: { events.append($0) })
+        telemetry.event(.submitted)
+        check(events.isEmpty && telemetry.enabled.isEmpty)
+        telemetry.set(.usage, enabled: true)
+        telemetry.event(.positive)
+        telemetry.set(.usage, enabled: false)
+        telemetry.event(.failed)
+        check(events == [.positive] && failures == 0)
+        telemetry.set(.crashes, enabled: true)
+        telemetry.event(.failed)
+        check(events == [.positive] && failures == 1)
+
+    }
+
+    @MainActor static func webConsent() async throws {
+        let consent = NoctisWebConsent()
+        try await consent.authorizeLinks(in: "Explain the tides.")
+        check(consent.pending == nil)
+        let linkTask = Task { try await consent.authorizeLinks(in: "Read https://example.com/private?q=1") }
+        while consent.pending == nil { await Task.yield() }
+        let link = consent.pending!
+        check(link.kind == .links && link.text == "https://example.com/private?q=1")
+        consent.resolve(link.id, allow: false)
+        do { try await linkTask.value; preconditionFailure("Denied URL was authorized") } catch is CancellationError {}
+
+        let search = Task { try await consent.request(.search, text: "Tides tomorrow") }
+        while consent.pending == nil { await Task.yield() }
+        consent.resolve(link.id, allow: true)
+        check(consent.pending?.text == "Tides tomorrow", "A stale approval cannot authorize another request")
+        consent.resolve(consent.pending!.id, allow: true)
+        try await search.value
+        let cancelled = Task { try await consent.request(.search, text: "Second query") }
+        while consent.pending == nil { await Task.yield() }
+        cancelled.cancel()
+        do { try await cancelled.value; preconditionFailure("Cancelled search was authorized") }
+        catch is CancellationError {}
+        check(consent.pending == nil)
     }
 
     @MainActor static func testDefaults() -> UserDefaults {
@@ -186,19 +280,27 @@ actor TestCloud: NoctisCloudTransport {
         let service = TestNoctisService()
         let thread = UUID()
         let history = [AIChatMessage(role: .user, content: "Question"), .init(role: .assistant, content: "Answer")]
-        check(try session.changed(thread: thread, in: context))
-        try await session.reset(service, history: history, in: context)
-        session.confirm(thread: thread)
+        var historyReads = 0
+        let loadHistory = {
+            historyReads += 1
+            return history
+        }
+        try await session.prepare(service, for: thread, in: context, forceReset: false, history: loadHistory)
         let transmitted = await service.history
         check(transmitted.count == history.count + 1 && transmitted[0].role == .system)
         check(transmitted[0].content.contains("Context test name"))
         check(Array(transmitted.dropFirst()) == history, "Visible conversation history must remain unchanged")
         check(try context.fetchCount(FetchDescriptor<Message>()) == 0, "Personalization must not create visible messages")
-        check(try !session.changed(thread: thread, in: context))
+        try await session.prepare(service, for: thread, in: context, forceReset: false, history: loadHistory)
+        check(historyReads == 1, "Continuing the same session must not rebuild its history")
         profile.personalizationEnabled = false
-        check(try session.changed(thread: thread, in: context))
-        try await session.reset(service, history: history, in: context)
-        check(await service.history == history)
+        try await session.prepare(service, for: thread, in: context, forceReset: false, history: loadHistory)
+        check(historyReads == 2)
+        check(await service.history == [.init(role: .system, content: NoctisIdentitySession.contentPolicy)] + history)
+        try await session.prepare(service, for: thread, in: context, forceReset: true, history: loadHistory)
+        check(historyReads == 3, "An interrupted or regenerated turn must restore its history")
+        try await session.prepare(service, for: UUID(), in: context, forceReset: false, history: loadHistory)
+        check(historyReads == 4, "Switching conversations must restore the selected thread")
     }
 
     @MainActor static func authentication() async {
@@ -459,5 +561,17 @@ actor TestCloud: NoctisCloudTransport {
             check(!profiles[0].personalizationEnabled && !profiles[0].allowName)
         } else { check(profiles.isEmpty, "Migration must not invent a profile or consent") }
         check(try context.fetchCount(FetchDescriptor<NoctisSyncRecord>()) == 0)
+    }
+}
+
+private actor TestReports: FeedbackRepository {
+    private var online = false
+    private(set) var accepted: [FeedbackReport] = []
+    func goOnline() { online = true }
+    func submit(_ report: FeedbackReport) async throws -> FeedbackDelivery {
+        guard online else { throw URLError(.notConnectedToInternet) }
+        await Task.yield()
+        accepted.append(report)
+        return .created
     }
 }
