@@ -31,6 +31,8 @@ struct MacModelImportTests {
         let shard = snapshot.appendingPathComponent(shardName)
         try manager.createSymbolicLink(atPath: shard.path, withDestinationPath: "../../blobs/weight")
 
+        try await automaticReuse(source: source, cache: temporary.appendingPathComponent("auto"), revision: revision,
+                                 shardName: shardName, blob: blob)
         try await MacModelImport.install(from: source, into: cache)
         let installed = cache.appendingPathComponent(MacModelImport.repositoryName)
         let installedShard = installed.appendingPathComponent("snapshots/" + revision + "/" + shardName)
@@ -55,10 +57,72 @@ struct MacModelImportTests {
         try await expectFailure { try await MacModelImport.install(from: source, into: cache) }
         if let argument = CommandLine.arguments.dropFirst().first {
             let actual = URL(fileURLWithPath: argument)
-            try await MacModelImport.install(from: actual, into: cache)
-            print("Local Hub model imported using the current repository snapshot")
+            let testCache = temporary.appendingPathComponent("real-auto")
+            try await MacModelImport.prepareForLoading(from: actual, into: testCache)
+            let current = try String(contentsOf: actual.appendingPathComponent("refs/main"), encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let directory = "snapshots/" + current
+            let original = actual.appendingPathComponent(directory)
+            let projected = testCache.appendingPathComponent(MacModelImport.repositoryName + "/" + directory)
+            let weights = try manager.contentsOfDirectory(atPath: original.path).filter { $0.hasSuffix(".safetensors") }
+            precondition(!weights.isEmpty)
+            for name in weights {
+                let from = original.appendingPathComponent(name).resolvingSymlinksInPath()
+                let to = projected.appendingPathComponent(name).resolvingSymlinksInPath()
+                precondition(from.standardizedFileURL == to.standardizedFileURL)
+            }
+            print("All local Hub weight shards opened directly from the CLI repository")
         }
         print("Mac model import, incomplete weights, symlink boundaries and revision checks passed")
+    }
+
+    static func automaticReuse(source: URL, cache: URL, revision: String, shardName: String, blob: URL) async throws {
+        let manager = FileManager.default
+        let absent = source.deletingLastPathComponent().appendingPathComponent("absent/" + MacModelImport.repositoryName)
+        try await MacModelImport.prepareForLoading(from: absent, into: cache)
+        precondition(!manager.fileExists(atPath: cache.path))
+        let cliRef = source.appendingPathComponent("refs/main")
+        let repository = cache.appendingPathComponent(MacModelImport.repositoryName)
+        let ref = repository.appendingPathComponent("refs/main")
+        let snapshot = repository.appendingPathComponent("snapshots/" + revision)
+        let shard = snapshot.appendingPathComponent(shardName)
+        let auxiliary = snapshot.appendingPathComponent("README.md")
+        let oldRevision = String(repeating: "2", count: 40)
+        try manager.createDirectory(at: snapshot, withIntermediateDirectories: true)
+        try manager.createDirectory(at: ref.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try oldRevision.write(to: ref, atomically: true, encoding: .utf8)
+        try manager.createSymbolicLink(atPath: shard.path, withDestinationPath: "../../blobs/interrupted")
+        try Data("keep".utf8).write(to: auxiliary)
+
+        try await MacModelImport.prepareForLoading(from: source, into: cache)
+        let actual = try manager.destinationOfSymbolicLink(atPath: shard.path)
+        precondition(URL(fileURLWithPath: actual).standardizedFileURL == blob.resolvingSymlinksInPath().standardizedFileURL)
+        let inode = try manager.attributesOfItem(atPath: shard.path)[.systemFileNumber] as? NSNumber
+        try await MacModelImport.prepareForLoading(from: source, into: cache)
+        precondition(inode != nil && (try? manager.attributesOfItem(atPath: shard.path)[.systemFileNumber] as? NSNumber) == inode)
+
+        let next = String(repeating: "3", count: 40)
+        let nextSource = source.appendingPathComponent("snapshots/" + next)
+        try manager.copyItem(at: source.appendingPathComponent("snapshots/" + revision), to: nextSource)
+        try next.write(to: cliRef, atomically: true, encoding: .utf8)
+        try await MacModelImport.prepareForLoading(from: source, into: cache)
+        precondition((try? String(contentsOf: ref, encoding: .utf8)) == next)
+        precondition((try? manager.destinationOfSymbolicLink(atPath: shard.path)) == "../../blobs/interrupted")
+        precondition((try? Data(contentsOf: auxiliary)) == Data("keep".utf8))
+        try manager.removeItem(at: nextSource.appendingPathComponent("tokenizer.json"))
+        try await MacModelImport.prepareForLoading(from: source, into: cache)
+        precondition((try? String(contentsOf: ref, encoding: .utf8)) == oldRevision)
+        let detached = repository.appendingPathComponent("snapshots/" + next + "/" + shardName)
+        precondition((try? manager.destinationOfSymbolicLink(atPath: detached.path)) == nil)
+
+        try revision.write(to: cliRef, atomically: true, encoding: .utf8)
+        try await MacModelImport.prepareForLoading(from: source, into: cache)
+        try await MacModelImport.install(from: source, into: cache)
+        try await MacModelImport.prepareForLoading(from: source, into: cache)
+        precondition((try? String(contentsOf: ref, encoding: .utf8)) == revision)
+        precondition((try? manager.destinationOfSymbolicLink(atPath: shard.path)) == nil)
+        precondition((try? Data(contentsOf: shard)) == (try? Data(contentsOf: blob)))
+        print("Automatic cache reuse, repeat launches, revision changes, app cache priority and fallback passed")
     }
 
     private static func expectFailure(_ work: @Sendable () async throws -> Void) async throws {

@@ -5989,13 +5989,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "If the model is not cached, preparation downloads about 12.1 GB of weights. Allow enough free storage and keep the app open."
+            "value" : "Noctis can use the model already installed by the Noctis CLI in the default Hugging Face cache. If the model isn’t available locally, Noctis downloads about 12.1 GB."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Si le modèle n’est pas en cache, la préparation télécharge environ 12,1 Go de poids. Prévoyez suffisamment d’espace libre et gardez l’application ouverte."
+            "value" : "Noctis retrouve automatiquement le modèle installé par la CLI dans le cache Hugging Face par défaut. Si le modèle est absent du Mac, Noctis télécharge environ 12,1 Go."
           }
         }
       }

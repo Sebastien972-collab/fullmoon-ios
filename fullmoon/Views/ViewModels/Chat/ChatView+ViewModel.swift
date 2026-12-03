@@ -64,7 +64,6 @@ extension ChatView {
                 #if os(macOS)
                 return MLXModelService(webSearchService: MacWebSearchService())
                 #elseif os(iOS)
-                // The MLX session retains app safety instructions and optional profile context on every turn.
                 return MLXModelService(
                     webSearchService: IOSWebSearchService.shared, modelID: IOSModelConfiguration.mlxModelID
                 )
@@ -87,6 +86,11 @@ extension ChatView {
             let service: any AIModelService
             do {
                 try await preparingCache()
+                #if os(macOS)
+                if generationModelID == MacModelImport.modelID {
+                    try await MacModelImport.prepareForLoading()
+                }
+                #endif
                 service = try noctisService ?? makeService()
             } catch {
                 submissionError = error.localizedDescription
@@ -199,7 +203,6 @@ extension ChatView {
                         }
                     }
                     try Task.checkCancellation()
-                    // Clear failed prompt backup upon successful completion
                     self.lastFailedPrompt = nil
                     self.lastFailedReasoning = nil
                 } catch is CancellationError {

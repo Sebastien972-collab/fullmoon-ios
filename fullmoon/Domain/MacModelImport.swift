@@ -9,19 +9,36 @@ import HuggingFace
 
 /// Reads only the revision selected by the local Hub repository's refs/main.
 actor MacModelImport {
-    static let repositoryName = "models--mlx-community--gpt-oss-20b-MXFP4-Q8"
+    static let modelID = "mlx-community/gpt-oss-20b-MXFP4-Q8"
+    static let repositoryName = "models--" + modelID.replacingOccurrences(of: "/", with: "--")
     private static let worker = MacModelImport()
 
     static var suggestedRepositoryURL: URL {
-        let home = FileManager.default.homeDirectory(forUser: NSUserName()) ?? URL.homeDirectory
+        // The sandbox may report the app container as NSHomeDirectory(). The CLI uses the account home.
+        var entry = passwd()
+        var pointer: UnsafeMutablePointer<passwd>?
+        var buffer = [CChar](repeating: 0, count: max(16_384, sysconf(_SC_GETPW_R_SIZE_MAX)))
+        let home = buffer.withUnsafeMutableBufferPointer { scratch -> URL? in
+            guard getpwuid_r(getuid(), &entry, scratch.baseAddress, scratch.count, &pointer) == 0,
+                  pointer != nil, let directory = entry.pw_dir else { return nil }
+            return URL(fileURLWithPath: String(cString: directory), isDirectory: true)
+        } ?? FileManager.default.homeDirectory(forUser: NSUserName()) ?? URL.homeDirectory
         return home.appendingPathComponent(".cache/huggingface/hub").appendingPathComponent(repositoryName)
     }
 
     #if canImport(HuggingFace)
+    static func prepareForLoading() async throws {
+        try await prepareForLoading(from: suggestedRepositoryURL, into: HubCache.default.cacheDirectory)
+    }
+
     static func install(from repository: URL) async throws {
         try await install(from: repository, into: HubCache.default.cacheDirectory)
     }
     #endif
+
+    static func prepareForLoading(from repository: URL, into cache: URL) async throws {
+        try await worker.prepare(repository: repository, cache: cache)
+    }
 
     static func install(from repository: URL, into cache: URL) async throws {
         try await worker.install(repository, cache: cache)
@@ -30,15 +47,7 @@ actor MacModelImport {
     private func install(_ selectedURL: URL, cache: URL) throws {
         let repository = selectedURL.resolvingSymlinksInPath().standardizedFileURL
         guard repository.lastPathComponent == Self.repositoryName else { throw ImportError.invalidRepository }
-        let revisionURL = try source("refs/main", in: repository)
-        guard let ref = try String(bytes: smallFile(revisionURL, limit: 128), encoding: .utf8) else {
-            throw ImportError.invalidRepository
-        }
-        let revision = ref.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard revision.range(of: #"^[0-9a-f]{40}$"#, options: .regularExpression) != nil else {
-            throw ImportError.invalidRepository
-        }
-
+        let revision = try revision(in: repository)
         let snapshot = "snapshots/" + revision
         let files = try modelFiles(snapshot: snapshot, in: repository)
         let target = cache.appendingPathComponent(Self.repositoryName)
@@ -72,6 +81,17 @@ actor MacModelImport {
             try manager.moveItem(at: staging, to: destination)
         }
         try revision.write(to: refs.appendingPathComponent("main"), atomically: true, encoding: .utf8)
+    }
+
+    private func revision(in repository: URL) throws -> String {
+        let data = try smallFile(source("refs/main", in: repository), limit: 128)
+        guard let revision = String(bytes: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              Self.validRevision(revision) else { throw ImportError.invalidRepository }
+        return revision
+    }
+
+    private static func validRevision(_ value: String) -> Bool {
+        value.utf8.count == 40 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
     private func modelFiles(snapshot: String, in repository: URL) throws -> [String: URL] {
@@ -151,6 +171,117 @@ actor MacModelImport {
             )
             }
         }
+    }
+}
+
+private extension MacModelImport {
+    // HubClient in the pinned Noctis package resolves models through its own cache.
+    // Publish only file links there. Downloads can still write to the app's cache.
+    struct LinkRecord: Codable {
+        let revision: String
+        let previousRevision: String?
+        let links: [String: String]
+        let displaced: Set<String>
+        let backupID: UUID
+    }
+
+    func prepare(repository: URL, cache: URL) throws {
+        try Task.checkCancellation()
+        let repository = repository.resolvingSymlinksInPath().standardizedFileURL
+        let target = cache.appendingPathComponent(Self.repositoryName).resolvingSymlinksInPath().standardizedFileURL
+        guard repository != target, repository.lastPathComponent == Self.repositoryName else { return }
+        let marker = target.appendingPathComponent(".noctis-cli-links.json")
+        let previous = (try? smallFile(marker)).flatMap { try? JSONDecoder().decode(LinkRecord.self, from: $0) }
+        let current = try? revision(in: target)
+        // modelFiles only accepts files owned by this repository (including its internal Hub blob links).
+        let appHasModel = current.flatMap { try? modelFiles(snapshot: "snapshots/" + $0, in: target) } != nil
+        if appHasModel {
+            if let previous {
+                try detach(previous, from: target, repository: repository, marker: marker, restoreRef: false)
+            }
+            return
+        }
+        let cliRevision = try? revision(in: repository)
+        let files = cliRevision.flatMap { try? modelFiles(snapshot: "snapshots/" + $0, in: repository) }
+        if let previous {
+            if current == cliRevision, previous.revision == current, let files,
+               linkedSnapshotMatches(previous, files: files, target: target) { return }
+            try detach(previous, from: target, repository: repository, marker: marker)
+        }
+        guard let cliRevision, let files else { return }
+        try attach(files: files, revision: cliRevision, target: target, repository: repository, marker: marker)
+    }
+
+    func linkedSnapshotMatches(_ record: LinkRecord, files: [String: URL], target: URL) -> Bool {
+        let snapshot = target.appendingPathComponent("snapshots/" + record.revision)
+        guard record.links == files.mapValues(\.path) else { return false }
+        return record.links.allSatisfy { name, source in
+            (try? FileManager.default.destinationOfSymbolicLink(atPath: snapshot.appendingPathComponent(name).path))
+                == source
+        }
+    }
+
+    func existsIncludingBrokenLink(_ file: URL) -> Bool {
+        let manager = FileManager.default
+        if manager.fileExists(atPath: file.path) { return true }
+        return (try? manager.destinationOfSymbolicLink(atPath: file.path)) != nil
+    }
+
+    func attach(files: [String: URL], revision: String, target: URL, repository: URL, marker: URL) throws {
+        let manager = FileManager.default
+        let snapshot = target.appendingPathComponent("snapshots/" + revision)
+        let refs = target.appendingPathComponent("refs")
+        try manager.createDirectory(at: snapshot, withIntermediateDirectories: true)
+        try manager.createDirectory(at: refs, withIntermediateDirectories: true)
+        let links = files.mapValues(\.path)
+        let displaced = Set(links.keys.filter { existsIncludingBrokenLink(snapshot.appendingPathComponent($0)) })
+        let record = LinkRecord(revision: revision, previousRevision: try? self.revision(in: target),
+                                links: links, displaced: displaced, backupID: UUID())
+        let backup = snapshot.appendingPathComponent(".noctis-cli-" + record.backupID.uuidString)
+        try JSONEncoder().encode(record).write(to: marker, options: .atomic)
+        do {
+            if !displaced.isEmpty { try manager.createDirectory(at: backup, withIntermediateDirectories: false) }
+            for (name, source) in links {
+                try Task.checkCancellation()
+                let file = snapshot.appendingPathComponent(name)
+                if displaced.contains(name) { try manager.moveItem(at: file, to: backup.appendingPathComponent(name)) }
+                try manager.createSymbolicLink(atPath: file.path,
+                                               withDestinationPath: source)
+            }
+            try revision.write(to: refs.appendingPathComponent("main"), atomically: true, encoding: .utf8)
+        } catch {
+            try detach(record, from: target, repository: repository, marker: marker)
+            throw error
+        }
+    }
+
+    func detach(_ record: LinkRecord, from target: URL, repository: URL, marker: URL,
+                restoreRef: Bool = true) throws {
+        let manager = FileManager.default
+        guard Self.validRevision(record.revision) else { return }
+        let snapshot = target.appendingPathComponent("snapshots/" + record.revision)
+        let backup = snapshot.appendingPathComponent(".noctis-cli-" + record.backupID.uuidString)
+        for (name, source) in record.links where !name.contains("/") && name != "." && name != ".."
+            && source.hasPrefix(repository.path + "/") {
+            let file = snapshot.appendingPathComponent(name)
+            if (try? manager.destinationOfSymbolicLink(atPath: file.path)) == source {
+                try manager.removeItem(at: file)
+            }
+            let saved = backup.appendingPathComponent(name)
+            if record.displaced.contains(name), !existsIncludingBrokenLink(file), existsIncludingBrokenLink(saved) {
+                try manager.moveItem(at: saved, to: file)
+            }
+        }
+        if !record.displaced.isEmpty { _ = rmdir(backup.path) } // Preserve any files replaced by another writer.
+        if restoreRef, (try? revision(in: target)) == record.revision, record.previousRevision != record.revision {
+            let ref = target.appendingPathComponent("refs/main")
+            if let previous = record.previousRevision, Self.validRevision(previous) {
+                try previous.write(to: ref, atomically: true, encoding: .utf8)
+            } else if record.previousRevision == nil {
+                try manager.removeItem(at: ref)
+            }
+        }
+        try manager.removeItem(at: marker)
     }
 }
 

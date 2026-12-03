@@ -161,10 +161,11 @@ ouvrir les réglages et charger le modèle. Vérifier **gpt-oss-20b · MLX** dan
 La conversion GPT publiée représente environ **12,1 Go de poids**. Cette taille ne
 comprend pas la mémoire nécessaire au cache de conversation et aux allocations du moteur.
 Sur un Mac de 18 Go, commencer avec une seule fenêtre et une conversation courte pour
-mesurer la pression mémoire. Si le modèle GPT est déjà dans le cache Hugging Face du Mac,
-choisir **Utiliser un modèle déjà téléchargé…** à l’installation ou dans **Réglages → Modèle IA**.
-Sélectionner le dossier `~/.cache/huggingface/hub/models--mlx-community--gpt-oss-20b-MXFP4-Q8`.
-Sur un même volume APFS, Fullmoon clone les fichiers dans son cache et peut ensuite les charger hors ligne.
+mesurer la pression mémoire. Au chargement, Fullmoon réutilise automatiquement le modèle GPT
+installé par la CLI dans `~/.cache/huggingface/hub/models--mlx-community--gpt-oss-20b-MXFP4-Q8`.
+Les deux applications lisent les mêmes poids sur disque. Un modèle complet déjà présent dans
+le cache de Fullmoon reste utilisable. Pour un cache CLI situé ailleurs, **Réglages → Modèle IA →
+Utiliser un modèle déjà téléchargé…** permet aussi de sélectionner le dossier du modèle.
 
 Pour vérifier le parcours, ouvrir une nouvelle conversation, demander une réponse courte
 en français, poursuivre le même échange, puis arrêter et relancer une génération.

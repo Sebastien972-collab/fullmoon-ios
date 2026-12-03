@@ -23,6 +23,10 @@ Copier le texte anglais ci-dessous dans les notes de vérification de la fiche N
 
 La guideline 4.7 concerne les apps qui proposent des logiciels en dehors du binaire, dont des chatbots. Les notes décrivent le modèle téléchargé et le moteur embarqué pour permettre à Apple d’apprécier ce périmètre. Si un catalogue de bots tiers ou des échanges entre utilisateurs sont ajoutés, réexaminer notamment le signalement, le blocage, les liens et les restrictions d’âge. Les consignes données au modèle et le niveau strict de recherche sont à vérifier sur appareil avec le modèle distribué.
 
+## Soumission macOS
+
+Dans la rubrique App Sandbox d’App Store Connect, indiquer que `com.apple.security.temporary-exception.files.home-relative-path.read-only` permet à Noctis de réutiliser les poids GPT-OSS installés par NoctisCLI. L’accès en lecture se limite au dossier `~/.cache/huggingface/hub/models--mlx-community--gpt-oss-20b-MXFP4-Q8/`. Il évite un second téléchargement d’environ 12,1 Go. [Informations App Sandbox demandées par Apple](https://developer.apple.com/help/app-store-connect/reference/app-uploads/app-sandbox-information/)
+
 ## Références
 
 - [App Review Guidelines, notamment 1.1, 1.5, 2.1, 4.2.3(ii), 4.7 et 5.1](https://developer.apple.com/app-store/review/guidelines/)

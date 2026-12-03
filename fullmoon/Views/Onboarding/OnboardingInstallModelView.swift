@@ -97,7 +97,7 @@ struct OnboardingInstallModelView: View {
             Text("onboarding.macos.install.model.description")
                 .foregroundStyle(.secondary)
             Text("onboarding.macos.install.download.description")
-            if !viewModel.isLoading {
+            if viewModel.submissionError != nil && !viewModel.isLoading {
                 MacModelImportButton(viewModel: viewModel)
             }
             #else
