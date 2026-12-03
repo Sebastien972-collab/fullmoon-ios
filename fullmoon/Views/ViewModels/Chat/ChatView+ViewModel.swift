@@ -54,24 +54,20 @@ extension ChatView {
         private let identitySession = NoctisIdentitySession()
         var needsNewSession = false
 
-        let webConsent: NoctisWebConsent
+        let webConsent = NoctisWebConsent()
 
         init(defaults: UserDefaults = .standard, makeService: (@MainActor () throws -> any AIModelService)? = nil) {
-            let consent = NoctisWebConsent()
-            self.webConsent = consent
             self.defaults = defaults
             generationModelID = makeService == nil ? NoctisConfiguration.modelID : nil
             reasoningEffort = NoctisReasoningPreference.load(from: defaults)
             self.makeService = makeService ?? {
                 #if os(macOS)
-                guard let search = try EmbeddedSearXNGService.bundled() else {
-                    throw EmbeddedSearXNGError.runtimeUnavailable
-                }
-                return MLXModelService(webSearchService: ConsentedWebSearch(provider: search, consent: consent))
+                return MLXModelService(webSearchService: MacWebSearchService())
                 #elseif os(iOS)
-                let search = ConsentedWebSearch(provider: IOSWebSearchService.shared, consent: consent)
                 // The MLX session retains app safety instructions and optional profile context on every turn.
-                return MLXModelService(webSearchService: search, modelID: IOSModelConfiguration.mlxModelID)
+                return MLXModelService(
+                    webSearchService: IOSWebSearchService.shared, modelID: IOSModelConfiguration.mlxModelID
+                )
                 #else
                 return MLXModelService()
                 #endif
@@ -81,14 +77,16 @@ extension ChatView {
         // MARK: - Model Loading
 
         @discardableResult
-        func loadModel() async -> Bool {
+        func loadModel(preparingCache: () async throws -> Void = {}) async -> Bool {
             guard !isLoading else { return false }
             if isConnected { return true }
             isLoading = true
+            loadPhase = .loading
             submissionError = nil
             defer { isLoading = false }
             let service: any AIModelService
             do {
+                try await preparingCache()
                 service = try noctisService ?? makeService()
             } catch {
                 submissionError = error.localizedDescription
@@ -98,7 +96,6 @@ extension ChatView {
             let clock = ContinuousClock()
             var phaseStarted = clock.now
             var loadingSeconds = 0.0
-            loadPhase = .loading
             let (phases, output) = AsyncStream<AIModelLoadPhase>.makeStream()
             let loading = Task {
                 defer { output.finish() }

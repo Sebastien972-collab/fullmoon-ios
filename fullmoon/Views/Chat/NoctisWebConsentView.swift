@@ -12,15 +12,7 @@ struct NoctisWebConsentView: View {
                 Section {
                     Text(verbatim: request.text).textSelection(.enabled)
                 } footer: {
-                    if request.kind == .search {
-                        #if os(iOS)
-                        Text("review.web.search.ios_detail")
-                        #else
-                        Text("review.web.search.detail")
-                        #endif
-                    } else {
-                        Text("review.web.links.detail")
-                    }
+                    Text("review.web.links.detail")
                 }
                 Section {
                     Button("review.web.allow") { consent.resolve(request.id, allow: true) }

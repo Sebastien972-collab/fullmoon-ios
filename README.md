@@ -147,8 +147,8 @@ puis compiler l’application depuis Xcode sur l’appareil souhaité.
 
 Sur iOS, Noctis Chat utilise directement `MLXModelService` avec le modèle Bonsai défini par
 `IOSModelConfiguration.mlxModelID`. La session MLX applique les consignes de contenu,
-les champs de profil autorisés et le niveau de réflexion sélectionné. SearXNG attend l’accord
-de l’utilisateur avant de transmettre une requête à DuckDuckGo ou Brave Search. Sur macOS, Fullmoon crée
+les champs de profil autorisés et le niveau de réflexion sélectionné. SearXNG transmet automatiquement les requêtes
+à DuckDuckGo et Brave Search. L’app demande l’accord de l’utilisateur pour les liens HTTPS inclus dans son message. Sur macOS, Fullmoon crée
 `MLXModelService` avec SearXNG embarqué et le modèle GPT fixé par la branche Noctis.
 L’essai ne sélectionne pas automatiquement
 Foundation Models : une erreur de chargement ou de génération reste visible.
@@ -161,8 +161,10 @@ ouvrir les réglages et charger le modèle. Vérifier **gpt-oss-20b · MLX** dan
 La conversion GPT publiée représente environ **12,1 Go de poids**. Cette taille ne
 comprend pas la mémoire nécessaire au cache de conversation et aux allocations du moteur.
 Sur un Mac de 18 Go, commencer avec une seule fenêtre et une conversation courte pour
-mesurer la pression mémoire. Les poids Bonsai déjà en cache sont conservés. Le cache de
-Locally est distinct de celui de Fullmoon ; les poids GPT peuvent donc être téléchargés à nouveau.
+mesurer la pression mémoire. Si le modèle GPT est déjà dans le cache Hugging Face du Mac,
+choisir **Utiliser un modèle déjà téléchargé…** à l’installation ou dans **Réglages → Modèle IA**.
+Sélectionner le dossier `~/.cache/huggingface/hub/models--mlx-community--gpt-oss-20b-MXFP4-Q8`.
+Sur un même volume APFS, Fullmoon clone les fichiers dans son cache et peut ensuite les charger hors ligne.
 
 Pour vérifier le parcours, ouvrir une nouvelle conversation, demander une réponse courte
 en français, poursuivre le même échange, puis arrêter et relancer une génération.

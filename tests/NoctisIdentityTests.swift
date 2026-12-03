@@ -198,25 +198,25 @@ actor TestCloud: NoctisCloudTransport {
 
     @MainActor static func webConsent() async throws {
         let consent = NoctisWebConsent()
-        try await consent.authorizeLinks(in: "Explain the tides.")
+        try await consent.authorizeLinks(in: "Recherche sur le Web les horaires des marées à Fort-de-France.")
         check(consent.pending == nil)
         let linkTask = Task { try await consent.authorizeLinks(in: "Read https://example.com/private?q=1") }
         while consent.pending == nil { await Task.yield() }
         let link = consent.pending!
-        check(link.kind == .links && link.text == "https://example.com/private?q=1")
+        check(link.text == "https://example.com/private?q=1")
         consent.resolve(link.id, allow: false)
         do { try await linkTask.value; preconditionFailure("Denied URL was authorized") } catch is CancellationError {}
 
-        let search = Task { try await consent.request(.search, text: "Tides tomorrow") }
+        let next = Task { try await consent.authorizeLinks(in: "Read https://example.com/next") }
         while consent.pending == nil { await Task.yield() }
         consent.resolve(link.id, allow: true)
-        check(consent.pending?.text == "Tides tomorrow", "A stale approval cannot authorize another request")
+        check(consent.pending?.text == "https://example.com/next", "A stale approval cannot authorize another request")
         consent.resolve(consent.pending!.id, allow: true)
-        try await search.value
-        let cancelled = Task { try await consent.request(.search, text: "Second query") }
+        try await next.value
+        let cancelled = Task { try await consent.authorizeLinks(in: "Read https://example.com/cancel") }
         while consent.pending == nil { await Task.yield() }
         cancelled.cancel()
-        do { try await cancelled.value; preconditionFailure("Cancelled search was authorized") }
+        do { try await cancelled.value; preconditionFailure("Cancelled URL was authorized") }
         catch is CancellationError {}
         check(consent.pending == nil)
     }

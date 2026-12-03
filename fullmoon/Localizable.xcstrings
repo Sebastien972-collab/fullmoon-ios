@@ -5262,6 +5262,91 @@
         }
       }
     },
+    "model.import.choose" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use a downloaded model…"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utiliser un modèle déjà téléchargé…"
+          }
+        }
+      }
+    },
+    "model.import.confirm" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use this folder"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utiliser ce dossier"
+          }
+        }
+      }
+    },
+    "model.import.folder_hint" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select models--mlx-community--gpt-oss-20b-MXFP4-Q8. To find the default Hugging Face cache, press ⇧⌘G and enter ~/.cache/huggingface/hub."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sélectionnez le dossier models--mlx-community--gpt-oss-20b-MXFP4-Q8. Pour retrouver le cache Hugging Face par défaut, appuyez sur ⇧⌘G et saisissez ~/.cache/huggingface/hub."
+          }
+        }
+      }
+    },
+    "model.import.incomplete" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The selected model is incomplete. Check the tokenizer and all weight files."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le modèle sélectionné est incomplet. Vérifiez que le tokenizer et tous les fichiers de poids sont présents."
+          }
+        }
+      }
+    },
+    "model.import.invalid_repository" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select the GPT-OSS 20B MXFP4-Q8 Hugging Face model folder."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sélectionnez le dossier Hugging Face du modèle GPT-OSS 20B MXFP4-Q8."
+          }
+        }
+      }
+    },
     "model.runtime.automatic.title" : {
       "comment" : "Texte de la sélection locale du moteur Noctis sur iOS.",
       "localizations" : {
@@ -5955,13 +6040,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The AI runs on your device and may make mistakes. Web searches require your permission. You can enable private iCloud sync in Settings."
+            "value" : "The AI runs on your device and may make mistakes. When Noctis searches the web, it sends the query to search engines. You can enable private iCloud sync in Settings."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "L’IA fonctionne sur votre appareil et peut se tromper. Chaque recherche Web demande votre accord. Vous pouvez activer la synchronisation iCloud privée dans les réglages."
+            "value" : "L’IA fonctionne sur votre appareil et peut se tromper. Lorsque Noctis recherche sur le Web, il transmet la requête aux moteurs de recherche. Vous pouvez activer la synchronisation iCloud privée dans les réglages."
           }
         }
       }
@@ -6230,53 +6315,19 @@
         }
       }
     },
-    "review.web.search.detail" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Search engines will receive the query shown above. Noctis may also visit pages returned by those engines. These services can see your IP address."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Les moteurs de recherche recevront la requête ci-dessus. Noctis pourra aussi consulter les pages trouvées. Ces services peuvent voir votre adresse IP."
-          }
-        }
-      }
-    },
-    "review.web.search.ios_detail" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "DuckDuckGo and Brave Search may receive the query shown above. Noctis may also visit pages returned by those engines. These services can see your IP address."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "DuckDuckGo et Brave Search pourront recevoir la requête ci-dessus. Noctis pourra aussi consulter les pages trouvées. Ces services peuvent voir votre adresse IP."
-          }
-        }
-      }
-    },
     "review.web.title" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Allow web access?"
+            "value" : "Allow Noctis to open these links?"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Autoriser l’accès au Web ?"
+            "value" : "Autoriser Noctis à ouvrir ces liens ?"
           }
         }
       }
