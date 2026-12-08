@@ -523,8 +523,8 @@
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/Sebastien972-collab/NoctisAi.git";
 			requirement = {
-				branch = "feat/adaptive-inference";
-				kind = branch;
+				kind = revision;
+				revision = e7cb75f803cb593c2975004812e00a1916a7a9ac;
 			};
 		};
 		CF66909130C0E51600C81C7B /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */ = {

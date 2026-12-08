@@ -13,10 +13,16 @@ actor MacWebSearchService: WebSearchService {
     }
 
     func search(query: String, timeRange: WebSearchTimeRange?) async throws -> [SearchResult] {
+        try await search(query: query, timeRange: timeRange, category: .general)
+    }
+
+    func search(
+        query: String, timeRange: WebSearchTimeRange?, category: WebSearchCategory
+    ) async throws -> [SearchResult] {
         try Task.checkCancellation()
         if runtime == nil { runtime = try EmbeddedSearXNGService.bundled() }
         guard let runtime else { throw EmbeddedSearXNGError.runtimeUnavailable }
-        return try await runtime.search(query: query, timeRange: timeRange)
+        return try await runtime.search(query: query, timeRange: timeRange, category: category)
     }
 }
 #endif

@@ -167,8 +167,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/Sebastien972-collab/NoctisAi.git",
       "state" : {
-        "branch" : "feat/adaptive-inference",
-        "revision" : "ac2e03b85a7fe7e39c8ad19eec13a448d3480244"
+        "revision" : "e7cb75f803cb593c2975004812e00a1916a7a9ac"
       }
     },
     {
