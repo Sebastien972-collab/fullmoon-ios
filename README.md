@@ -145,7 +145,8 @@ puis compiler l’application depuis Xcode sur l’appareil souhaité.
 
 Sur iOS, Noctis Chat utilise directement `MLXModelService` avec le modèle Bonsai défini par
 `IOSModelConfiguration.mlxModelID`. La session MLX applique les consignes de contenu,
-les champs de profil autorisés et le niveau de réflexion sélectionné. SearXNG utilise DuckDuckGo et Brave pour la recherche générale et les moteurs Bing News et Reuters pour les actualités. L’app demande l’accord de l’utilisateur pour les liens HTTPS inclus dans son message. Sur macOS, Fullmoon crée
+les champs de profil autorisés et le niveau de réflexion sélectionné. Sur iOS, SearXNG utilise DuckDuckGo et Brave pour la recherche générale. Pour les actualités, il interroge Bing News et Reuters. L’index ReaderFunded complète ces résultats avec des articles d’éditeurs indépendants et leurs dates de publication lorsqu’elles sont disponibles. Ce moteur est déjà inclus dans SearXNG et fonctionne sans clé API ni dépendance supplémentaire.
+L’app demande l’accord de l’utilisateur pour les liens HTTPS inclus dans son message. Sur macOS, Fullmoon crée
 `MLXModelService` avec SearXNG embarqué et le modèle GPT fixé par la branche Noctis.
 L’essai ne sélectionne pas automatiquement
 Foundation Models : une erreur de chargement ou de génération reste visible.

@@ -52,7 +52,7 @@ class EmbeddedSearchTests(unittest.TestCase):
         actual = [(r["url"], r["title"], r["content"]) for r in json.loads(response)["results"]]
         self.assertEqual(actual, [("https://www.swift.org/", "Swift.org", "Fixture snippet")])
 
-    def test_news_window_reaches_both_engines_and_preserves_provider_dates(self):
+    def test_news_window_reaches_engines_and_preserves_provider_dates(self):
         from searx.extended_types import SXNG_Response
 
         published = datetime.now(timezone.utc).replace(microsecond=0)
@@ -63,10 +63,19 @@ class EmbeddedSearchTests(unittest.TestCase):
             response = SXNG_Response()
             response.status_code = 200
             response.url = url
-            if urlparse(str(url)).hostname == "www.reuters.com":
+            host = urlparse(str(url)).hostname
+            if host == "www.reuters.com":
                 article = {"canonical_url": "/world/fixture", "web": "Reuters fixture",
                            "description": "A dated report", "display_time": published.isoformat()}
                 response.content = json.dumps({"result": {"articles": [article]}}).encode()
+            elif host == "readerfunded.com":
+                articles = [
+                    {"url": "https://independent.example/story", "title": "Community report",
+                     "published": published.isoformat()},
+                    {"url": "https://weekly.example/story", "title": "Unknown date",
+                     "published": "not a date"},
+                ]
+                response.content = json.dumps({"results": articles}).encode()
             else:
                 response.content = b"""<div class="newsitem"><a class="title"
                     href="https://publisher.example/fixture">Independent fixture</a></div>"""
@@ -76,14 +85,17 @@ class EmbeddedSearchTests(unittest.TestCase):
             data = ios_searxng.search("international", self.cache.name, "day", "news")
 
         by_host = {urlparse(url).hostname: parse_qs(urlparse(url).query) for url in requests}
-        self.assertEqual(set(by_host), {"www.bing.com", "www.reuters.com"})
+        self.assertEqual(set(by_host), {"www.bing.com", "www.reuters.com", "readerfunded.com"})
+        self.assertEqual(by_host["readerfunded.com"]["t"], ["day"])
         self.assertIn("qft", by_host["www.bing.com"])
         start = json.loads(by_host["www.reuters.com"]["query"][0])["start_date"]
         elapsed = datetime.now() - datetime.fromisoformat(start)
         self.assertAlmostEqual(elapsed.total_seconds(), 86400, delta=120)
         rows = {r["title"]: r for r in json.loads(data)["results"]}
-        self.assertEqual(set(rows), {"Independent fixture", "Reuters fixture"})
-        self.assertEqual(datetime.fromisoformat(rows["Reuters fixture"]["publishedDate"]), published)
+        self.assertEqual(set(rows), {"Independent fixture", "Reuters fixture", "Community report", "Unknown date"})
+        for title in ("Community report", "Reuters fixture"):
+            self.assertEqual(datetime.fromisoformat(rows[title]["publishedDate"]), published)
+        self.assertFalse(rows["Unknown date"].get("publishedDate"))
         self.assertFalse(rows["Independent fixture"].get("publishedDate"))
 
     def test_total_timeout_is_reported(self):
@@ -99,6 +111,7 @@ class EmbeddedSearchTests(unittest.TestCase):
         with (
             patch.object(self.processors["reuters"], "search", blocked("reuters")),
             patch.object(self.processors["bing news"], "search", blocked("bing news")),
+            patch.object(self.processors["readerfunded"], "search", blocked("readerfunded")),
             self.assertRaisesRegex(RuntimeError, "Search engines unavailable"),
         ):
             ios_searxng.search("news", self.cache.name, "day", "news")

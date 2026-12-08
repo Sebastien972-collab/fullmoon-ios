@@ -213,7 +213,9 @@ final class IOSWebSearchService: WebSearchService, @unchecked Sendable {
         default: return SearchError.interpreterFailure
         }
     }
+}
 
+extension IOSWebSearchService {
     // Called only while holding the GIL. Never inspect exception messages or tracebacks.
     private static func pythonCategory() -> DiagnosticCategory {
         guard PyErr_Occurred() != nil else { return .pythonNoException }

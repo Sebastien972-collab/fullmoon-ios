@@ -10,7 +10,7 @@ import secrets
 
 ENGINES = {
     "general": ("duckduckgo", "brave"),
-    "news": ("bing news", "reuters"),
+    "news": ("bing news", "reuters", "readerfunded"),
 }
 
 
@@ -25,6 +25,10 @@ def initialize(cache_directory):
     settings.write_text("""use_default_settings:
   engines:
     keep_only: %s
+engines:
+  - name: readerfunded
+    inactive: false
+    categories: [news]
 general:
   debug: false
   enable_metrics: false
