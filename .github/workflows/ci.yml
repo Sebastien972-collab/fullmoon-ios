@@ -63,11 +63,14 @@ jobs:
               raise SystemExit("Package.resolved changed during resolution; regenerate and commit it.")
           PY
 
-  build:
-    name: macOS and iOS build
-    needs: package-resolution
-    runs-on: xcode-27
-    timeout-minutes: 60
+  search-bridge:
+    name: Embedded SearXNG bridge tests
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+    outputs:
+      revision: ${{ steps.noctis.outputs.revision }}
     defaults:
       run:
         working-directory: fullmoon-ios
@@ -99,6 +102,33 @@ jobs:
           ref: ${{ steps.noctis.outputs.revision }}
           path: NoctisAi
           persist-credentials: false
+      - name: Install runtime preparation tools
+        run: brew install uv
+      - name: Prepare the macOS SearXNG runtime
+        run: python3 ../NoctisAi/infrastructure/searxng/setup_runtime.py --standalone --destination build/SearXNG
+      - name: Test the iOS search bridge using the host runtime
+        run: build/SearXNG/python/bin/python3 -B tests/test_ios_searxng.py
+
+  build:
+    name: macOS and iOS build
+    needs: [package-resolution, search-bridge]
+    runs-on: xcode-27
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: fullmoon-ios
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: fullmoon-ios
+          persist-credentials: false
+      - name: Check out the local Noctis package
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: Sebastien972-collab/NoctisAi
+          ref: ${{ needs.search-bridge.outputs.revision }}
+          path: NoctisAi
+          persist-credentials: false
       - name: Check toolchain and prepare Metal
         run: |
           test "$(uname -m)" = arm64
@@ -115,8 +145,6 @@ jobs:
         run: brew install uv
       - name: Prepare the macOS SearXNG runtime
         run: python3 ../NoctisAi/infrastructure/searxng/setup_runtime.py --standalone --destination build/SearXNG
-      - name: Test the iOS search bridge using the host runtime
-        run: build/SearXNG/python/bin/python3 -B tests/test_ios_searxng.py
       - name: Build macOS
         run: >-
           xcodebuild -quiet -project fullmoon.xcodeproj -scheme fullmoon
