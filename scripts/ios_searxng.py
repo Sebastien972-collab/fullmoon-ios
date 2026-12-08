@@ -8,7 +8,10 @@ from pathlib import Path
 import secrets
 
 
-ENGINES = ("duckduckgo", "brave")
+ENGINES = {
+    "general": ("duckduckgo", "brave"),
+    "news": ("bing news", "reuters"),
+}
 
 
 def initialize(cache_directory):
@@ -36,7 +39,7 @@ search:
 outgoing:
   request_timeout: 5.0
   max_request_timeout: 10.0
-""" % (json.dumps(ENGINES), secrets.token_hex(32)))
+""" % (json.dumps([name for engines in ENGINES.values() for name in engines]), secrets.token_hex(32)))
     os.environ["SEARXNG_SETTINGS_PATH"] = str(settings)
     import certifi
     os.environ["SSL_CERT_FILE"] = certifi.where()
@@ -48,21 +51,28 @@ outgoing:
 _app = None
 
 
-def search(query, cache_directory):
+def search(query, cache_directory, time_range="", category="general"):
+    if time_range not in ("", "day", "week", "month", "year") or category not in ENGINES:
+        raise ValueError("Invalid search options")
+    parameters = {"q": query, "format": "json", "categories": category}
+    if time_range:
+        parameters["time_range"] = time_range
     global _app
     if _app is None:
         _app = initialize(cache_directory)
     # Flask's WSGI client invokes the real search pipeline without opening a socket.
     with _app.test_client() as client:
-        response = client.get("/search", query_string={"q": query, "format": "json"})
+        response = client.get("/search", query_string=parameters)
         if response.status_code != 200 or response.mimetype != "application/json":
             raise RuntimeError("SearXNG search failed")
         if len(response.data) > 2 * 1024 * 1024:
-            raise RuntimeError("SearXNG response too large")
+            raise ValueError("SearXNG response too large")
         payload = response.get_json()
         results = payload["results"]
         if not results:
-            unavailable = {name for name, _ in payload.get("unresponsive_engines", [])}
-            if unavailable.issuperset(ENGINES):
+            unavailable = dict(payload.get("unresponsive_engines", []))
+            if all(name in unavailable for name in ENGINES[category]):
+                if all(unavailable[name].lower().endswith("timeout") for name in ENGINES[category]):
+                    raise TimeoutError("Search engines timed out")
                 raise RuntimeError("Search engines unavailable")
         return json.dumps({"results": results}, ensure_ascii=False)

@@ -1,5 +1,6 @@
 """Run with build/SearXNG/python/bin/python3 -B tests/test_ios_searxng.py."""
 
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import ios_searxng
@@ -50,9 +52,56 @@ class EmbeddedSearchTests(unittest.TestCase):
         actual = [(r["url"], r["title"], r["content"]) for r in json.loads(response)["results"]]
         self.assertEqual(actual, [("https://www.swift.org/", "Swift.org", "Fixture snippet")])
 
-    def test_total_outage_is_reported(self):
-        with self.assertRaisesRegex(RuntimeError, "Search engines unavailable"):
+    def test_news_window_reaches_both_engines_and_preserves_provider_dates(self):
+        from searx.extended_types import SXNG_Response
+
+        published = datetime.now(timezone.utc).replace(microsecond=0)
+        requests = []
+
+        def result(url, **kwargs):
+            requests.append(str(url))
+            response = SXNG_Response()
+            response.status_code = 200
+            response.url = url
+            if urlparse(str(url)).hostname == "www.reuters.com":
+                article = {"canonical_url": "/world/fixture", "web": "Reuters fixture",
+                           "description": "A dated report", "display_time": published.isoformat()}
+                response.content = json.dumps({"result": {"articles": [article]}}).encode()
+            else:
+                response.content = b"""<div class="newsitem"><a class="title"
+                    href="https://publisher.example/fixture">Independent fixture</a></div>"""
+            return response
+
+        with patch("searx.network.get", side_effect=result):
+            data = ios_searxng.search("international", self.cache.name, "day", "news")
+
+        by_host = {urlparse(url).hostname: parse_qs(urlparse(url).query) for url in requests}
+        self.assertEqual(set(by_host), {"www.bing.com", "www.reuters.com"})
+        self.assertIn("qft", by_host["www.bing.com"])
+        start = json.loads(by_host["www.reuters.com"]["query"][0])["start_date"]
+        elapsed = datetime.now() - datetime.fromisoformat(start)
+        self.assertAlmostEqual(elapsed.total_seconds(), 86400, delta=120)
+        rows = {r["title"]: r for r in json.loads(data)["results"]}
+        self.assertEqual(set(rows), {"Independent fixture", "Reuters fixture"})
+        self.assertEqual(datetime.fromisoformat(rows["Reuters fixture"]["publishedDate"]), published)
+        self.assertFalse(rows["Independent fixture"].get("publishedDate"))
+
+    def test_total_timeout_is_reported(self):
+        with self.assertRaises(TimeoutError):
             self.run_search(engine_timeout("brave"), engine_timeout("duckduckgo"))
+
+    def test_news_outage_only_counts_the_requested_engines(self):
+        def blocked(name):
+            def fail(query, params, container, start, timeout):
+                container.add_unresponsive_engine(name, "CAPTCHA")
+            return fail
+
+        with (
+            patch.object(self.processors["reuters"], "search", blocked("reuters")),
+            patch.object(self.processors["bing news"], "search", blocked("bing news")),
+            self.assertRaisesRegex(RuntimeError, "Search engines unavailable"),
+        ):
+            ios_searxng.search("news", self.cache.name, "day", "news")
 
     def test_successful_search_can_be_empty(self):
         self.assertEqual(self.run_search(lambda *_: None, lambda *_: None), [])

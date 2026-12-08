@@ -19,9 +19,21 @@ final class IOSWebSearchService: WebSearchService, @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.sebastiendaguin.NoctisAi.SearXNG", qos: .utility)
     private var globals: UnsafeMutablePointer<PyObject>?
 
+    let supportsTimeRange = true
+
     private init() {}
 
     func search(query: String) async throws -> [SearchResult] {
+        try await search(query: query, timeRange: nil, category: .general)
+    }
+
+    func search(query: String, timeRange: WebSearchTimeRange?) async throws -> [SearchResult] {
+        try await search(query: query, timeRange: timeRange, category: .general)
+    }
+
+    func search(
+        query: String, timeRange: WebSearchTimeRange?, category: WebSearchCategory
+    ) async throws -> [SearchResult] {
         try Task.checkCancellation()
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               query.count <= 300, query.utf8.count <= 1_200,
@@ -43,9 +55,17 @@ final class IOSWebSearchService: WebSearchService, @unchecked Sendable {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
+                // Include queueing and interpreter startup in the deadline. The GIL stays on its owning queue.
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 15) {
+                    let pending = state.withLock { state in
+                        defer { state.continuation = nil }
+                        return state.continuation
+                    }
+                    pending?.resume(throwing: WebSearchServiceFailure.timedOut)
+                }
                 queue.async {
-                    guard !state.withLock({ $0.cancelled }) else { return }
-                    let result = Result { try self.performSearch(query) }
+                    guard state.withLock({ $0.continuation != nil }) else { return }
+                    let result = Result { try self.performSearch(query, timeRange: timeRange, category: category) }
                     let continuation = state.withLock { state in
                         defer { state.continuation = nil }
                         return state.continuation
@@ -66,14 +86,16 @@ final class IOSWebSearchService: WebSearchService, @unchecked Sendable {
         return results
     }
 
-    private func performSearch(_ query: String) throws -> [SearchResult] {
+    private func performSearch(
+        _ query: String, timeRange: WebSearchTimeRange?, category: WebSearchCategory
+    ) throws -> [SearchResult] {
         Self.logStage(.searchRequested)
         if globals == nil { try initialize() }
         let gil = PyGILState_Ensure()
         defer { PyGILState_Release(gil) }
         guard let globals,
               let function = PyDict_GetItemString(globals, "search"),
-              let arguments = PyTuple_New(2) else { throw pythonError(stage: .prepareSearch) }
+              let arguments = PyTuple_New(4) else { throw pythonError(stage: .prepareSearch) }
         defer { Py_DecRef(arguments) }
         let cache: String
         do {
@@ -82,14 +104,13 @@ final class IOSWebSearchService: WebSearchService, @unchecked Sendable {
                 .appendingPathComponent("SearXNG", isDirectory: true).path
         } catch {
             Self.logFailure(stage: .cacheDirectory, category: .fileSystem)
-            throw error
+            throw WebSearchServiceFailure.unavailable
         }
-        guard let text = PyUnicode_FromString(query), let directory = PyUnicode_FromString(cache) else {
-            throw pythonError(stage: .prepareSearch)
+        // PyTuple_SetItem steals each reference, including when a later argument cannot be allocated.
+        for (index, value) in [query, cache, timeRange?.rawValue ?? "", category.rawValue].enumerated() {
+            guard let string = PyUnicode_FromString(value),
+                  PyTuple_SetItem(arguments, index, string) == 0 else { throw pythonError(stage: .prepareSearch) }
         }
-        // PyTuple_SetItem transfers ownership of both Python strings to the tuple.
-        guard PyTuple_SetItem(arguments, 0, text) == 0,
-              PyTuple_SetItem(arguments, 1, directory) == 0 else { throw pythonError(stage: .prepareSearch) }
         Self.logStage(.searchStarted)
         guard let result = PyObject_CallObject(function, arguments) else { throw pythonError(stage: .executeSearch) }
         defer { Py_DecRef(result) }
@@ -100,7 +121,7 @@ final class IOSWebSearchService: WebSearchService, @unchecked Sendable {
         guard count <= 2 * 1_024 * 1_024 else {
             PyErr_Clear()
             Self.logFailure(stage: .encodeResponse, category: .responseTooLarge)
-            throw SearchError.searchFailed
+            throw WebSearchServiceFailure.invalidResponse
         }
         struct Response: Decodable { let results: [SearchResult] }
         let results: [SearchResult]
@@ -108,7 +129,7 @@ final class IOSWebSearchService: WebSearchService, @unchecked Sendable {
             results = try JSONDecoder().decode(Response.self, from: Data(bytes: bytes, count: count)).results
         } catch {
             Self.logFailure(stage: .decodeResponse, category: .invalidResponse)
-            throw error
+            throw WebSearchServiceFailure.invalidResponse
         }
         Self.logStage(.searchCompleted)
         return results
@@ -175,22 +196,29 @@ final class IOSWebSearchService: WebSearchService, @unchecked Sendable {
         Self.logStage(.scriptReady)
     }
 
-    private func runtimeError(stage: DiagnosticStage) -> SearchError {
+    private func runtimeError(stage: DiagnosticStage) -> WebSearchServiceFailure {
         Self.logFailure(stage: stage, category: .runtimeUnavailable)
-        return .runtimeUnavailable
+        return .unavailable
     }
 
-    private func pythonError(stage: DiagnosticStage) -> SearchError {
+    private func pythonError(stage: DiagnosticStage) -> any Error {
         let category = Self.pythonCategory()
         PyErr_Clear()
         Self.logFailure(stage: stage, category: category)
-        return .searchFailed
+        switch category {
+        case .pythonMemory: return SearchError.interpreterMemoryExhausted
+        case .pythonTimeout: return WebSearchServiceFailure.timedOut
+        case .pythonImport, .pythonOS, .pythonRuntime: return WebSearchServiceFailure.unavailable
+        case .pythonUnicode, .pythonValue, .pythonType, .pythonKey: return WebSearchServiceFailure.invalidResponse
+        default: return SearchError.interpreterFailure
+        }
     }
 
     // Called only while holding the GIL. Never inspect exception messages or tracebacks.
     private static func pythonCategory() -> DiagnosticCategory {
         guard PyErr_Occurred() != nil else { return .pythonNoException }
         if PyErr_ExceptionMatches(PyExc_ImportError) != 0 { return .pythonImport }
+        if PyErr_ExceptionMatches(PyExc_TimeoutError) != 0 { return .pythonTimeout }
         if PyErr_ExceptionMatches(PyExc_OSError) != 0 { return .pythonOS }
         if PyErr_ExceptionMatches(PyExc_UnicodeError) != 0 { return .pythonUnicode }
         if PyErr_ExceptionMatches(PyExc_ValueError) != 0 { return .pythonValue }
@@ -239,6 +267,7 @@ final class IOSWebSearchService: WebSearchService, @unchecked Sendable {
         case pythonNoException = "python_no_exception"
         case pythonImport = "ImportError"
         case pythonOS = "OSError"
+        case pythonTimeout = "TimeoutError"
         case pythonUnicode = "UnicodeError"
         case pythonValue = "ValueError"
         case pythonType = "TypeError"
@@ -249,13 +278,12 @@ final class IOSWebSearchService: WebSearchService, @unchecked Sendable {
     }
 
     private enum SearchError: LocalizedError {
-        case invalidQuery, runtimeUnavailable, searchFailed
+        case invalidQuery, interpreterMemoryExhausted, interpreterFailure
 
         var errorDescription: String? {
             switch self {
             case .invalidQuery: String(localized: "web_search.error.invalid_query")
-            case .runtimeUnavailable: String(localized: "web_search.error.runtime_unavailable")
-            case .searchFailed: String(localized: "web_search.error.search_failed")
+            case .interpreterMemoryExhausted, .interpreterFailure: String(localized: "web_search.error.search_failed")
             }
         }
     }
