@@ -22,8 +22,8 @@ n'est nécessaire.
 Les budgets incluent la réflexion et le texte final. Bonsai ne possède pas trois
 niveaux natifs : les deux modes avec réflexion diffèrent par leur budget. Auto utilise
 une heuristique Swift favorisant le mode Rapide, sans appeler un second modèle.
-Un choix manuel permet de corriger cette sélection. Les réglages restent identiques
-pendant les appels d'outils d'une même réponse.
+Un choix manuel permet de corriger cette sélection. En cas d’épuisement du raisonnement pendant une recherche Web, le moteur réserve
+une passe courte, sans outil, à la synthèse.
 
 Rapide conserve les réglages précédents : le sélecteur n'accélère pas à lui seul cette
 base. Les modes supérieurs peuvent demander davantage de temps et de mémoire.
@@ -53,8 +53,8 @@ lors d’une nouvelle tentative. L’indicateur respecte la réduction des anima
 en pause hors écran. Réglages → Apparence permet de désactiver son animation indépendamment
 des effets de texte.
 
-La dépendance Noctis est verrouillée dans `Package.resolved` sur une révision de
-`feat/adaptive-inference` réunissant les profils adaptatifs et les événements d'activité.
+Le projet Xcode et son `Package.resolved` verrouillent la même révision de NoctisAi.
+Le [rapport de recherche Web](https://github.com/Sebastien972-collab/NoctisAi/blob/fix/web-search-generation-resilience/docs/web-search-resilience.md) décrit le cas Approfondi, les chemins d’exécution et le test sur appareil.
 Avec les deux dépôts côte à côte, les vérifications de logique et de persistance se lancent ainsi sur Mac :
 
 ```sh
@@ -86,7 +86,7 @@ Pour essayer cette version depuis le dépôt Fullmoon :
 
 ```sh
 git fetch origin
-git switch feat/adaptive-inference
+git switch fix/web-search-generation-resilience
 ```
 
 Ouvrir `fullmoon.xcodeproj`. Cette branche de test part de `main` et utilise GPT uniquement
@@ -101,16 +101,14 @@ les apparences claire/sombre, Dynamic Type, le clavier et les dispositions compa
 
 ## Développement
 
-La branche `feat/adaptive-inference` sélectionne le modèle selon la plateforme :
+Le moteur sélectionne le modèle selon la plateforme :
 
 | Plateforme | Modèle local | Moteur |
 | --- | --- | --- |
 | macOS | [`mlx-community/gpt-oss-20b-MXFP4-Q8`](https://huggingface.co/mlx-community/gpt-oss-20b-MXFP4-Q8) | MLX |
 | iPhone et iPad | [`prism-ml/Ternary-Bonsai-2-4B-mlx-2bit`](https://huggingface.co/prism-ml/Ternary-Bonsai-2-4B-mlx-2bit), avec réflexion sélectionnable | MLX |
 
-Le projet Xcode référence la branche NoctisAi `feat/adaptive-inference` ; le commit
-utilisé est verrouillé dans `Package.resolved`. Cette base conserve les corrections iOS
-et Web déjà intégrées dans `main`.
+Le projet Xcode utilise une révision Git exacte du moteur. La CI vérifie son accord avec `Package.resolved`.
 Les scripts de préparation
 et de packaging SearXNG utilisent encore `../NoctisAi` ; conserver les deux dépôts côte à côte :
 
@@ -137,7 +135,7 @@ Depuis chaque dépôt, récupérer la branche de test :
 
 ```sh
 git fetch origin
-git switch feat/adaptive-inference
+git switch fix/web-search-generation-resilience
 git pull --ff-only
 ```
 
@@ -147,8 +145,7 @@ puis compiler l’application depuis Xcode sur l’appareil souhaité.
 
 Sur iOS, Noctis Chat utilise directement `MLXModelService` avec le modèle Bonsai défini par
 `IOSModelConfiguration.mlxModelID`. La session MLX applique les consignes de contenu,
-les champs de profil autorisés et le niveau de réflexion sélectionné. SearXNG transmet automatiquement les requêtes
-à DuckDuckGo et Brave Search. L’app demande l’accord de l’utilisateur pour les liens HTTPS inclus dans son message. Sur macOS, Fullmoon crée
+les champs de profil autorisés et le niveau de réflexion sélectionné. SearXNG utilise DuckDuckGo et Brave pour la recherche générale et les moteurs Bing News et Reuters pour les actualités. L’app demande l’accord de l’utilisateur pour les liens HTTPS inclus dans son message. Sur macOS, Fullmoon crée
 `MLXModelService` avec SearXNG embarqué et le modèle GPT fixé par la branche Noctis.
 L’essai ne sélectionne pas automatiquement
 Foundation Models : une erreur de chargement ou de génération reste visible.
