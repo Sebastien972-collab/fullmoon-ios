@@ -524,7 +524,7 @@
 			repositoryURL = "https://github.com/Sebastien972-collab/NoctisAi.git";
 			requirement = {
 				kind = revision;
-				revision = e7cb75f803cb593c2975004812e00a1916a7a9ac;
+				revision = 93f7f7c33f35ba86fd67ec43fd1d7ae7fa0e91ab;
 			};
 		};
 		CF66909130C0E51600C81C7B /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */ = {
